@@ -135,8 +135,8 @@ and -1.2 dBTP.
   image-to-image keeps the silhouette), then `gen.mjs video --image <still>` for a
   5s Kling camera move. Both are paid calls. Kling returns 24fps: speed it up and
   re-encode at 60fps all-intra (the command is in the header of `fal.mjs` and `kie.mjs`).
-- **Provider.** `gen.mjs` runs fal.ai by default (`fal.mjs`) or Kie.ai (`kie.mjs`) with
-  `--provider kie` or `GEN_PROVIDER=kie`. `--dry-run` spends nothing: on fal it shows the
+- **Provider.** `gen.mjs` runs Kie.ai by default (`kie.mjs`) or fal.ai (`fal.mjs`) with
+  `--provider fal` or `GEN_PROVIDER=fal`. `--dry-run` spends nothing: on fal it shows the
   request, on Kie only the command. Name the provider used in every report.
 - **Fonts.** Download them into the project's `assets/fonts/` and use `@font-face`.
   Never rely on system fonts.

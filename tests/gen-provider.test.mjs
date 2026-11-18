@@ -20,13 +20,13 @@ const scratch = () => mkdtempSync(join(tmpdir(), 'gen-provider-test-'));
 // A PNG header with the given size: enough for type and dimension checks.
 function png(w, h) { const b = Buffer.alloc(33); Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0); b.writeUInt32BE(13, 8); b.write('IHDR', 12, 'ascii'); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; }
 
-test('provider: flag beats environment beats .env beats the fal default', () => {
-  assert.equal(resolveProvider([], {}, noFile).provider, 'fal');
-  assert.equal(resolveProvider([], {}, () => 'kie').provider, 'kie');
-  assert.equal(resolveProvider([], { GEN_PROVIDER: 'kie' }, () => 'fal').provider, 'kie');
-  assert.equal(resolveProvider(['--provider', 'fal'], { GEN_PROVIDER: 'kie' }, noFile).provider, 'fal');
-  assert.equal(resolveProvider(['--provider=KIE'], {}, noFile).provider, 'kie');
-  assert.equal(resolveProvider([], { GEN_PROVIDER: '  ' }, noFile).provider, 'fal');
+test('provider: flag beats environment beats .env beats the kie default', () => {
+  assert.equal(resolveProvider([], {}, noFile).provider, 'kie');
+  assert.equal(resolveProvider([], {}, () => 'fal').provider, 'fal');
+  assert.equal(resolveProvider([], { GEN_PROVIDER: 'fal' }, () => 'kie').provider, 'fal');
+  assert.equal(resolveProvider(['--provider', 'kie'], { GEN_PROVIDER: 'fal' }, noFile).provider, 'kie');
+  assert.equal(resolveProvider(['--provider=FAL'], {}, noFile).provider, 'fal');
+  assert.equal(resolveProvider([], { GEN_PROVIDER: '  ' }, noFile).provider, 'kie');
   assert.deepEqual(resolveProvider(['image', '--provider', 'kie', '--prompt', 'x'], {}, noFile).rest, ['image', '--prompt', 'x']);
 });
 
@@ -148,7 +148,7 @@ test('result recovery builds the queue URLs for an existing job', () => {
 });
 
 test('dry runs print the request and spend nothing', () => {
-  const fal = run('gen.mjs', ['image', '--prompt', 'p', '--dry-run']);
+  const fal = run('gen.mjs', ['image', '--prompt', 'p', '--dry-run', '--provider', 'fal']);
   assert.equal(fal.status, 0, fal.stderr);
   assert.equal(JSON.parse(fal.stdout).model, MODELS.image);
   const kie = run('gen.mjs', ['video', '--image', 'h.png', '--dry-run', '--provider', 'kie']);

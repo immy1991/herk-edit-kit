@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Provider switch for showreel assets: runs fal.mjs or kie.mjs with the same commands.
 //
-//   node gen.mjs image --ref logo.png --prompt "..." --out assets/img/hero.png              (fal, the default)
-//   node gen.mjs video --image hero.png --prompt "..." --provider kie                       (Kie.ai for this call)
-//   GEN_PROVIDER=kie node gen.mjs music --title "Reel" --out assets/audio                    (Kie.ai via the environment)
+//   node gen.mjs image --ref logo.png --prompt "..." --out assets/img/hero.png              (Kie.ai, the default)
+//   node gen.mjs video --image hero.png --prompt "..." --provider fal                       (fal.ai for this call)
+//   GEN_PROVIDER=fal node gen.mjs music --title "Reel" --out assets/audio                    (fal.ai via the environment)
 //
 // Choice order: --provider flag (or --provider=name), then GEN_PROVIDER in the environment, then
-// GEN_PROVIDER in the nearest workspace .env, then fal. A missing, repeated or unknown provider stops
+// GEN_PROVIDER in the nearest workspace .env, then kie. A missing, repeated or unknown provider stops
 // the run before anything is spent. Every command is a PAID call on that provider's credits.
 // --dry-run: fal prints the exact request; kie prints only the script and arguments it would run.
 import { dirname, resolve, join } from 'node:path';
@@ -35,7 +35,7 @@ export function resolveProvider(args, env = process.env, fromFile = () => findEn
     } else rest.push(a);
   }
   if (flags.length > 1) throw new Error('--provider given more than once');
-  const choice = set(flags[0]) ?? set(env.GEN_PROVIDER) ?? set(fromFile()) ?? 'fal';
+  const choice = set(flags[0]) ?? set(env.GEN_PROVIDER) ?? set(fromFile()) ?? 'kie';
   const p = String(choice).toLowerCase().trim();
   if (!PROVIDERS.includes(p)) {
     const shown = /^[a-z0-9_-]{1,20}$/i.test(choice) ? `"${choice}"` : '(value hidden)';

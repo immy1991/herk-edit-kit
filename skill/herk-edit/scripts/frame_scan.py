@@ -8,19 +8,30 @@
           neighbours match each other) and back-and-forth jumps (REVERSAL: an area on a
           steady path, still or moving, leaves it one way for a frame and comes straight
           back). Rain, steam and other random motion have no steady path and are skipped.
-  same    After a fix: the new take has the same frame count as the last take, and
-          every frame outside the spans the fix touched is within --min-db PSNR of it.
+  same    After a fix: the new take has the same frame count and frame timing as the last
+          take (every frame starts within half a frame of its partner), and frame i of
+          one is compared with frame i of the other, never a repeated or skipped frame,
+          so every frame outside the spans the fix touched is within --min-db PSNR of it.
+          A frame counts as touched when the time it is on screen overlaps a --touched
+          span by more than zero; sharing only an edge does not count.
+
+Frame numbers count real decoded frames (no frame is repeated to fill a timestamp gap)
+and times come from each frame's own timestamp, so variable frame rate footage is
+reported where things really are. Timing it cannot map to frames is refused (exit 2).
 
 Works on any layout: the frame is split into cells, and each cell is judged on its
 own, so a talking face, a screen recording and a card are all handled the same way.
 Limit the scan to one part of the frame with --region and skip planned flashes with
 --allow. It reads video and prints findings; it never writes or re-encodes a file.
+Videos must be existing local files: a URL is refused before ffmpeg runs, and ffmpeg and
+ffprobe may only open local files, so nothing is fetched from the network. A setting
+that is nan, inf or outside its range (see --help) is refused with exit 2.
 
 Needs ffmpeg and ffprobe on PATH and numpy. Run it with the checks venv:
   ~/.video-checks/venv/bin/python -I frame_scan.py glitch draft.mp4
 Exit 0 = nothing found, 1 = findings to look at, 2 = bad input or a missing tool.
 """
-import argparse, collections, json, math, re, shutil, subprocess, sys
+import argparse, collections, json, math, os, re, shutil, subprocess, sys
 
 try:
     import numpy as np
@@ -53,7 +64,56 @@ DEFAULTS = {
     # same
     "min_db": 35.0,       # PSNR floor for frames the fix did not touch
 }
+# What each setting may be: (whole number?, lowest, highest or None, lowest itself allowed?).
+# nan and inf are always refused: a comparison with nan is never true, so it would switch a check off.
+DOMAINS = {
+    "size": (True, 8, None, True),          # analysis_size never makes a side under 8
+    "cell": (True, 1, None, True),
+    "jump_mad": (False, 0, 255, False),
+    "jump_share": (False, 0, 1, False),
+    "back_mad": (False, 0, 255, True),
+    "still_mad": (False, 0, 255, True),
+    "still_frames": (True, 1, None, True),
+    "max_frames": (True, 1, None, True),
+    "pop_mad": (False, 0, 255, False),
+    "pop_share": (False, 0, 1, False),
+    "pop_ratio": (False, 0, 1, True),
+    "steady_mad": (False, 0, 255, True),
+    "rev_px": (False, 0, None, False),
+    "rev_cos": (False, -1, 1, True),
+    "rev_peak": (False, 0, 1, True),
+    "steady_peak": (False, 0, 1, True),
+    "steady_px": (False, 0, None, True),
+    "min_cells": (True, 1, None, True),
+    "texture": (False, 0, None, True),
+    "min_db": (False, 0, None, False),
+}
 PIX_CHANGE = 25  # grey levels; a pixel that moved more than this counts as changed
+
+
+def domain_text(k):
+    integer, lo, hi, lo_in = DOMAINS[k]
+    kind = "a whole number" if integer else "a number"
+    if hi is None:
+        return f"{kind} of at least {lo}" if lo_in else f"{kind} above {lo}"
+    return f"{kind} from {lo} to {hi}" if lo_in else f"{kind} above {lo} and at most {hi}"
+
+
+def setting(k):
+    """argparse type for one setting: refuses nan, inf and anything outside DOMAINS[k] (exit 2)."""
+    integer, lo, hi, lo_in = DOMAINS[k]
+
+    def parse(text):
+        try:
+            v = float(text)
+        except ValueError:
+            v = math.nan
+        ok = (math.isfinite(v) and (v >= lo if lo_in else v > lo) and (hi is None or v <= hi)
+              and (not integer or v.is_integer()))
+        if not ok:
+            raise argparse.ArgumentTypeError(f"must be {domain_text(k)}, got {text!r}")
+        return int(v) if integer else v
+    return parse
 
 
 # ---------- tools and input ----------
@@ -68,9 +128,29 @@ def need_tools():
         raise SystemExit(f"error: {', '.join(missing)} not found on PATH")
 
 
+# Goes before every ffmpeg/ffprobe input: read local files only, so even a local playlist that
+# points at a URL cannot make these local checks reach the network.
+WHITELIST = ["-protocol_whitelist", "file,pipe"]
+SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")   # https:, rtmp:, concat:, file: ... as ffmpeg reads them
+
+
+def local_file(path):
+    """The absolute path of a user-given video, once it is known to be an existing local regular
+    file. Anything ffmpeg could read as a URL or protocol is refused (ValueError) before ffmpeg or
+    ffprobe sees it. The absolute path starts with /, so ffmpeg can only read it as a local file."""
+    text = os.fspath(path)
+    if SCHEME.match(text):
+        raise ValueError(f"{text}: looks like a URL or protocol, not a local file; these checks read local "
+                         "files only (for a local file whose name holds a colon, put ./ in front)")
+    if not os.path.isfile(text):
+        raise ValueError(f"{text}: not a regular file" if os.path.exists(text) else f"{text}: no such local file")
+    return os.path.abspath(text)
+
+
 def probe(path):
     r = run(["ffprobe", "-select_streams", "v:0", "-v", "error", "-of", "json", "-show_entries",
-             "stream=width,height,avg_frame_rate,r_frame_rate:format=duration", path])
+             "stream=width,height,avg_frame_rate,r_frame_rate:format=duration,start_time",
+             *WHITELIST, local_file(path)])
     if r.returncode != 0:
         raise ValueError(f"{path}: ffprobe could not read it ({r.stderr.strip()[:200]})")
     data = json.loads(r.stdout or "{}")
@@ -88,15 +168,78 @@ def probe(path):
     fps = rate(s.get("avg_frame_rate")) or rate(s.get("r_frame_rate"))
     if not fps:
         raise ValueError(f"{path}: frame rate unknown")
+    fmt = data.get("format") or {}
+    try:
+        start_time = float(fmt.get("start_time"))
+    except (TypeError, ValueError):
+        start_time = None
     return {"width": int(s["width"]), "height": int(s["height"]), "fps": fps,
-            "duration": float((data.get("format") or {}).get("duration") or 0)}
+            "duration": float(fmt.get("duration") or 0), "start_time": start_time}
+
+
+def frame_times(path, info):
+    """When each decoded frame starts, in seconds from the start of the file, plus when the
+    last one ends. len = frames + 1, so times[i + 1] is always the end of frame i.
+
+    Read from the decoder's own timestamps (the ones ffmpeg gives each frame), so a variable
+    frame rate or a gap in the timestamps is reported where it really is. Refuses
+    (ValueError) timing it cannot map to frames: a frame with no timestamp, or a frame
+    that does not start later than the one before it."""
+    r = run(["ffprobe", "-v", "error", "-threads", "0", "-select_streams", "v:0", "-of", "json",
+             "-show_entries", "frame=best_effort_timestamp_time,duration_time", *WHITELIST, local_file(path)])
+    if r.returncode != 0:
+        raise ValueError(f"{path}: ffprobe could not list the frames ({r.stderr.strip()[:200]})")
+    rows = json.loads(r.stdout or "{}").get("frames") or []
+    if not rows:
+        raise ValueError(f"{path}: no decodable video frames")
+    try:
+        t = [float(f["best_effort_timestamp_time"]) for f in rows]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"{path}: a frame has no timestamp, so frames cannot be matched to times; "
+                         "remux or re-encode it so every frame has one, then check again")
+    for i in range(1, len(t)):
+        if t[i] <= t[i - 1]:
+            raise ValueError(f"{path}: frame {i} starts at {t[i]:.6f} s, not after frame {i - 1} "
+                             f"({t[i - 1]:.6f} s), so frames cannot be matched to times; "
+                             "re-encode it with clean timestamps, then check again")
+    try:
+        last = float(rows[-1].get("duration_time"))
+    except (TypeError, ValueError):
+        last = 0.0
+    if not last > 0:
+        last = t[-1] - t[-2] if len(t) > 1 else 1.0 / info["fps"]
+    # measure from the file's start, as players and ffmpeg -ss do; fall back to the first frame
+    origin = info.get("start_time")
+    origin = t[0] if origin is None else origin
+    return [round(v - origin, 6) for v in t] + [round(t[-1] + last - origin, 6)]
+
+
+def one_to_one(path, frame_iter, times):
+    """Pass frames through, refusing (ValueError) when ffmpeg decodes a different number
+    of frames than ffprobe timed: frame numbers and times would then not line up."""
+    listed, n = len(times) - 1, 0
+    try:
+        for f in frame_iter:
+            if n == listed:
+                raise ValueError(f"{path}: ffmpeg decoded more frames than the {listed} ffprobe timed; "
+                                 "frame numbers and times would not line up, so nothing is reported")
+            n += 1
+            yield f
+    finally:
+        frame_iter.close()
+    if n != listed:
+        raise ValueError(f"{path}: ffmpeg decoded {n} frames but ffprobe timed {listed}; "
+                         "frame numbers and times would not line up, so nothing is reported")
 
 
 def parse_region(text, width, height):
     if not text:
         return None
     try:
-        x, y, w, h = (int(round(float(v))) for v in text.split(","))
+        vals = [float(v) for v in text.split(",")]
+        if len(vals) != 4 or not all(math.isfinite(v) for v in vals):   # nan or inf: refuse, never round
+            raise ValueError
+        x, y, w, h = (int(round(v)) for v in vals)
     except ValueError:
         raise ValueError(f"--region must be x,y,w,h in source pixels, got {text!r}")
     if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > width or y + h > height:
@@ -109,14 +252,21 @@ def parse_spans(items):
     for item in items or []:
         for part in item.split(","):
             m = re.fullmatch(r"\s*([0-9.]+)\s*-\s*([0-9.]+)\s*", part)
-            if not m or float(m.group(1)) > float(m.group(2)):
-                raise ValueError(f"span must look like 12.0-12.5 (seconds), got {part!r}")
-            spans.append((float(m.group(1)), float(m.group(2))))
+            try:
+                a, b = (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
+            except ValueError:            # e.g. 1.2.3
+                m = None
+            # end must be later than start: under in_spans' rule a zero-length span overlaps nothing
+            if not m or not (math.isfinite(a) and math.isfinite(b)) or a >= b:
+                raise ValueError(f"span must look like 12.0-12.5 (seconds, end later than start), got {part!r}")
+            spans.append((a, b))
     return spans
 
 
 def in_spans(t0, t1, spans):
-    return any(t0 <= b and t1 >= a for a, b in spans)
+    """True when the time [t0, t1) overlaps a span by more than zero. Sharing only an edge is not
+    overlap, so a frame that ends where a span starts, or starts where it ends, is outside it."""
+    return any(min(t1, b) - max(t0, a) > 0 for a, b in spans)
 
 
 def analysis_size(w, h, long_side):
@@ -128,7 +278,9 @@ def analysis_size(w, h, long_side):
 def frames(path, info, region, long_side, start=None, count=None):
     """Yield grey uint8 frames at analysis size, one per decoded frame.
 
-    start (seconds) seeks before decoding; count stops after that many frames."""
+    -fps_mode passthrough: rawvideo output would otherwise make ffmpeg repeat frames to
+    fill any timestamp gap (variable frame rate), so frame numbers would stop matching
+    the source. start (seconds) seeks before decoding; count stops after that many frames."""
     src_w, src_h = (region[2], region[3]) if region else (info["width"], info["height"])
     W, H = analysis_size(src_w, src_h, long_side)
     vf = []
@@ -137,8 +289,9 @@ def frames(path, info, region, long_side, start=None, count=None):
     vf.append(f"scale={W}:{H}:flags=area,format=gray")
     seek = ["-ss", f"{start:.6f}"] if start else []
     limit = ["-frames:v", str(int(count))] if count else []
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", *seek, "-i", path, "-map", "0:v:0", "-vf", ",".join(vf),
-           *limit, "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", *seek, *WHITELIST, "-i", local_file(path), "-map", "0:v:0",
+           "-vf", ",".join(vf),
+           *limit, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     size = W * H
     ended = False
@@ -238,12 +391,13 @@ def bbox(mask, ys, xs, scale, offset):
 
 def scan_glitch(path, s, region=None, allow=()):
     info = probe(path)
+    times = frame_times(path, info)         # real start of each frame, + end of the last
     keep = s["max_frames"] + 2 * s["still_frames"] + 3
     buf = collections.deque(maxlen=keep)   # (index, frame)
     steps = {}                              # index -> mad of (index-1 -> index), per cell
     events, n, ys = [], -1, None
     S, K = s["still_frames"], s["max_frames"]
-    for n, f in enumerate(frames(path, info, region, s["size"])):
+    for n, f in enumerate(one_to_one(path, frames(path, info, region, s["size"]), times)):
         if ys is None:
             ys, xs = grid(*f.shape, s["cell"])
             scale = (region[2] if region else info["width"]) / f.shape[1]
@@ -276,7 +430,7 @@ def scan_glitch(path, s, region=None, allow=()):
             for st in before + after:
                 mask &= st <= s["still_mad"]
             if mask.any():
-                t0, t1 = t / info["fps"], (t + k) / info["fps"]
+                t0, t1 = times[t], times[t + k]
                 if in_spans(t0, t1, allow):
                     continue
                 events.append({"kind": "GLITCH", "first_frame": t, "last_frame": t + k - 1, "frames": k,
@@ -312,11 +466,12 @@ def neighbourhood_max(a):
 
 def scan_motion(path, s, region=None, allow=()):
     info = probe(path)
+    times = frame_times(path, info)        # real start of each frame, + end of the last
     win = collections.deque(maxlen=5)      # the last five frames
     steps = collections.deque(maxlen=4)    # cell_stats for the steps between them
     shifts = collections.deque(maxlen=4)   # cell_shifts for the same steps
     events, n, ys = [], -1, None
-    for n, f in enumerate(frames(path, info, region, s["size"])):
+    for n, f in enumerate(one_to_one(path, frames(path, info, region, s["size"]), times)):
         if ys is None:
             ys, xs = grid(*f.shape, s["cell"])
             scale = (region[2] if region else info["width"]) / f.shape[1]
@@ -328,7 +483,7 @@ def scan_motion(path, s, region=None, allow=()):
         if len(steps) < 4:
             continue
         t = n - 2                              # the frame judged: steps are (t-2>t-1), (t-1>t), (t>t+1), (t+1>t+2)
-        t0, t1 = t / info["fps"], (t + 1) / info["fps"]
+        t0, t1 = times[t], times[t + 1]
         if in_spans(t0, t1, allow):
             continue
         # FLICKER: frame t matches neither neighbour, the neighbours match each other, and the
@@ -367,15 +522,6 @@ def scan_motion(path, s, region=None, allow=()):
     return info, n + 1, merge(events)
 
 
-def count_frames(path):
-    r = run(["ffprobe", "-count_packets", "-select_streams", "v:0", "-v", "error", "-of", "csv=p=0",
-             "-show_entries", "stream=nb_read_packets", path])
-    try:
-        return int(r.stdout.strip().split(",")[0])
-    except ValueError:
-        raise ValueError(f"{path}: could not count frames ({r.stderr.strip()[:200]})")
-
-
 def parse_psnr(text):
     """ffmpeg psnr stats lines -> {frame_number (0-based): psnr_avg (inf allowed)}."""
     out = {}
@@ -390,17 +536,39 @@ def scan_same(new, old, s, touched=()):
     a, b = probe(new), probe(old)
     if (a["width"], a["height"]) != (b["width"], b["height"]):
         raise ValueError(f"sizes differ: {a['width']}x{a['height']} vs {b['width']}x{b['height']}")
-    n_new, n_old = count_frames(new), count_frames(old)
-    r = run(["ffmpeg", "-v", "error", "-nostdin", "-i", new, "-i", old, "-lavfi",
-             "[0:v:0][1:v:0]psnr=stats_file=-", "-f", "null", "-"])
+    ta, tb = frame_times(new, a), frame_times(old, b)   # decoded frames, real start times
+    n_new, n_old = len(ta) - 1, len(tb) - 1
+    n = n_new
+    res = {"new_frames": n_new, "old_frames": n_old, "timing_ok": None, "timing_first_off": None,
+           "compared": 0, "skipped_touched": 0, "fps": a["fps"], "events": []}
+    if n_new != n_old:
+        return res       # frames cannot be paired one to one, so none are compared
+    # Same timing: frame i starts (and the last frame ends) within half a frame of its partner.
+    for i in range(n + 1):
+        j = min(i, n - 1)
+        tol = 0.5 * min(ta[j + 1] - ta[j], tb[j + 1] - tb[j])
+        if abs(ta[i] - tb[i]) > tol:
+            res["timing_ok"] = False
+            res["timing_first_off"] = {"frame": i, "new": ta[i], "old": tb[i]}
+            return res   # the frames do not line up in time, so none are compared
+    res["timing_ok"] = True
+    # Frame i with frame i: both get pts = their frame number, so psnr pairs them by position and
+    # never repeats or drops a frame to line them up; shortest=1 shows any frame that is missing.
+    graph = "[0:v:0]settb=1,setpts=N[new];[1:v:0]settb=1,setpts=N[old];[new][old]psnr=stats_file=-:shortest=1"
+    r = run(["ffmpeg", "-v", "error", "-nostdin", *WHITELIST, "-i", local_file(new), *WHITELIST, "-i", local_file(old),
+             "-lavfi", graph, "-f", "null", "-"])
     if r.returncode != 0:
         raise ValueError(f"ffmpeg psnr failed: {r.stderr.strip()[:200]}")
     scores = parse_psnr(r.stdout)
-    fps, half = a["fps"], 0.5 / a["fps"]
+    if sorted(scores) != list(range(n)):
+        raise ValueError(f"compared {len(scores)} frame pairs, expected exactly {n} (frames 0-{n - 1} once "
+                         "each); cannot say nothing else changed")
     bad, skipped = [], 0
     for i, db in sorted(scores.items()):
-        t = i / fps
-        if in_spans(t - half, t + half, touched):
+        # touched when the time frame i is on screen, [ta[i], ta[i + 1]), overlaps a span by more than
+        # zero; ta[n] is the end of the last frame, so the final frame is judged the same way
+        t = ta[i]
+        if in_spans(ta[i], ta[i + 1], touched):
             skipped += 1
             continue
         if db < s["min_db"]:
@@ -408,15 +576,15 @@ def scan_same(new, old, s, touched=()):
     spans = []
     for i, t, db in bad:
         if spans and i == spans[-1]["last_frame"] + 1:
-            spans[-1].update(last_frame=i, end=round((i + 1) / fps, 3), min_db=min(spans[-1]["min_db"], db))
+            spans[-1].update(last_frame=i, end=round(ta[i + 1], 3), min_db=min(spans[-1]["min_db"], db))
         else:
             spans.append({"kind": "CHANGED", "first_frame": i, "last_frame": i, "start": t,
-                          "end": round((i + 1) / fps, 3), "min_db": db})
+                          "end": round(ta[i + 1], 3), "min_db": db})
     for sp in spans:
         sp["min_db"] = round(sp["min_db"], 2)
         sp["frames"] = sp["last_frame"] - sp["first_frame"] + 1
-    return {"new_frames": n_new, "old_frames": n_old, "compared": len(scores), "skipped_touched": skipped,
-            "fps": fps, "events": spans}
+    res.update(compared=len(scores), skipped_touched=skipped, events=spans)
+    return res
 
 
 # ---------- report ----------
@@ -436,8 +604,10 @@ def hold_command(path, events):
         label = out
     graph = ";".join(chain)
     q = lambda v: "'" + v.replace("'", "'\\''") + "'"
+    # passthrough: keep one output frame per source frame, so a variable frame rate source is not
+    # padded with repeated frames (which would also break a later `same` check)
     return (f"ffmpeg -i {q(path)} -i {q(path)} -filter_complex {q(graph)} -map {q(label)} -map '0:a?' "
-            f"-c:a copy <new-name>.mp4")
+            f"-fps_mode passthrough -c:a copy <new-name>.mp4")
 
 
 GLITCH_KEYS = ["size", "cell", "jump_mad", "jump_share", "back_mad", "still_mad", "still_frames", "max_frames"]
@@ -454,13 +624,17 @@ def main(argv=None):
         p.add_argument("--region", help="x,y,w,h in source pixels: scan only this part of the frame")
         p.add_argument("--allow", action="append", help="seconds to skip, e.g. 12.0-12.5 (planned flash); repeatable")
         for k in keys:
-            p.add_argument("--" + k.replace("_", "-"), type=float, default=None)
+            p.add_argument("--" + k.replace("_", "-"), type=setting(k), default=None,
+                           help=f"{domain_text(k)} (default {DEFAULTS[k]})")
         p.add_argument("--json", action="store_true")
     p = sub.add_parser("same", help="nothing-else-changed check between a new take and the last take")
     p.add_argument("new")
     p.add_argument("old")
-    p.add_argument("--touched", action="append", help="seconds the fix was meant to change, e.g. 2.0-4.5; repeatable")
-    p.add_argument("--min-db", type=float, default=None)
+    p.add_argument("--touched", action="append",
+                   help="seconds the fix was meant to change, e.g. 2.0-4.5; repeatable. A frame is skipped when "
+                        "the time it is on screen overlaps a span by more than zero (sharing an edge is not enough)")
+    p.add_argument("--min-db", type=setting("min_db"), default=None,
+                   help=f"{domain_text('min_db')} (default {DEFAULTS['min_db']})")
     p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -484,11 +658,15 @@ def main(argv=None):
             given.add(k)
     report, found = [], 0
     try:
+        # every video must be an existing local file before ffmpeg or ffprobe runs on any of them
+        for path in ([args.new, args.old] if args.cmd == "same" else args.videos):
+            local_file(path)
         if args.cmd == "same":
             touched = parse_spans(args.touched)
             res = scan_same(args.new, args.old, s, touched)
             count_ok = res["new_frames"] == res["old_frames"]
-            found = len(res["events"]) + (0 if count_ok else 1)
+            timing_bad = count_ok and not res["timing_ok"]
+            found = len(res["events"]) + (0 if count_ok else 1) + (1 if timing_bad else 0)
             if args.json:
                 print(json.dumps({"new": args.new, "old": args.old, "count_ok": count_ok, **res,
                                   "settings": {"min_db": s["min_db"]}, "touched": touched}, indent=2))
@@ -496,13 +674,25 @@ def main(argv=None):
                 print(f"{args.new} vs {args.old}")
                 print(f"  frames: new {res['new_frames']}, last take {res['old_frames']} "
                       f"({'same' if count_ok else 'DIFFERENT: the fix changed the length'})")
-                print(f"  compared {res['compared']} frames, skipped {res['skipped_touched']} inside --touched")
+                if timing_bad:
+                    off = res["timing_first_off"]
+                    what = ("the last frame ends" if off["frame"] == res["new_frames"]
+                            else f"frame {off['frame']} starts")
+                    print(f"  timing: DIFFERENT: {what} at {off['new']:.3f} s in the new take, {off['old']:.3f} s "
+                          f"in the last take (the fix changed the timing)")
+                elif count_ok:
+                    print("  timing: same (every frame starts within half a frame of its partner)")
+                if res["compared"]:
+                    print(f"  compared {res['compared']} frames one to one, skipped {res['skipped_touched']} "
+                          f"inside --touched")
+                else:
+                    print("  not compared frame by frame: the two takes do not line up one to one")
                 for e in res["events"]:
                     print(f"  changed {e['start']:.2f}-{e['end']:.2f} s (frames {e['first_frame']}-{e['last_frame']}, "
                           f"lowest {e['min_db']} dB): outside the touched spans")
                 print(settings_line(s, given, ["min_db"]))
                 print(f"FLAG {found} finding(s): look at each one" if found else
-                      "OK: same length, nothing outside the touched spans changed")
+                      "OK: same length and timing, nothing outside the touched spans changed")
             return 1 if found else 0
         allow = parse_spans(args.allow)
         keys = GLITCH_KEYS if args.cmd == "glitch" else MOTION_KEYS

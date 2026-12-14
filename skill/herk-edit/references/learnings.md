@@ -14,6 +14,10 @@ conformance pass promotes an entry. A note about one brand's look goes into that
 (none yet)
 
 ## Changelog
+v2.1.1 — 2026-12-14 — fixes from a three-round cold code review: frames are timed by their own timestamps, and
+`cut_check.py render` refuses variable-frame-rate input, printing the ffmpeg line that fixes it; `same --touched` counts a frame by
+its time on screen; every numeric option has a range (nan, inf or out of range exits 2); media inputs must be local
+files and ffmpeg reads them with `-protocol_whitelist file,pipe`; NOT MEASURED cuts and skipped tests fail the run.
 v2.1.0 — 2026-12-14 — frame checks: `scripts/frame_scan.py` (glitch, motion, same) and `scripts/cut_check.py`
 (plan, render) with tests and `references/frame-checks.md`; jump-cut rules in step 7, every-frame scan in step 10, the
 "nothing else changed" check in step 11. Ideas observed in a third-party video-editing pack and rewritten; no code copied.

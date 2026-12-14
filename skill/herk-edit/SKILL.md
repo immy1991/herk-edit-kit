@@ -12,7 +12,7 @@ description: >
   video for the best moments; cut the clip first, then bring it here. Do NOT use to write hooks or
   scripts. Do NOT use to watch or summarise a video.
 metadata:
-  version: "2.1.0"
+  version: "2.1.1"
   source: "nateherkai/herk-edit-kit (MIT) via the fork immy1991/herk-edit-kit, which adds brand profiles and fal.ai generation; avatar explainer mode from a HeyGen editing SOP (v0.3, 2026-10-19)"
   status: "shareable edition; brand profile is a setting; kit proved on its synthetic demo; evals SYNTHETIC"
 ---
@@ -113,7 +113,7 @@ clearance for any client number). No source, no number on screen.
     move still running on both sides of a cut). Each finding is fixed, or listed in `VERIFY.md` as planned with `--allow`
     and its time (`references/frame-checks.md`).
 11. **Fix, re-render, re-check what the fix touched.** Render the fix under a new name, then prove nothing else moved:
-    `frame_scan.py same <new> <last> --touched <start-end>` (exit 1 = the length changed or a frame outside the fix
+    `frame_scan.py same <new> <last> --touched <start-end>` (exit 1 = the length or timing changed or a frame outside the fix
     changed). Re-run the step 10 check that found the problem. Three rounds, then stop and show the operator.
 12. **Deliver.** Final MP4 path, `VERIFY.md` with evidence and limits, the proof block below. Keep every render
     under a new name. Ask once: "Any feedback to capture for this skill?"

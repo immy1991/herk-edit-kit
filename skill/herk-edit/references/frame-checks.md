@@ -8,7 +8,7 @@ video. A finding is a place to look, not a verdict: decide each by eye and write
 |---|---|---|
 | `scripts/frame_scan.py` | `glitch` | A still area that jumps to another picture for 1 to 3 frames and snaps back (A-B-A): a card that flashes the wrong card, a screen recording that drops a stale frame |
 | | `motion` | FLICKER: one frame that matches neither neighbour while the neighbours match each other. REVERSAL: an area on a steady path (still or moving) that leaves it for one frame and comes straight back |
-| | `same` | After a fix: a different frame count from the last take, or any frame outside the touched spans below 35 dB PSNR |
+| | `same` | After a fix: a different frame count or frame timing from the last take, or any frame outside the touched spans below 35 dB PSNR |
 | `scripts/cut_check.py` | `plan` | The jump-cut rules broken in `motion-plan.json`, before the render |
 | | `render` | A zoom or slide still running on both sides of a visible cut in the draft |
 
@@ -69,6 +69,14 @@ $PY <skill>/scripts/cut_check.py render renders/<name>-draft.mp4 --edl <stem>.si
 - `render` marks a cut COVERED when no part of the picture changes at the cut more than it does on
   the frames around it: B-roll or a card is over it, or the join is seamless. A move under a
   covered cut is not checked, because no jump shows.
+- A cut `render` cannot measure (too near the start or end, unreadable frames, too little
+  texture) is NOT MEASURED and the run exits 1: check that cut by eye. A cut outside the video,
+  or a plan with a number that is not a real number, a move that ends before it starts or a
+  scale of 0, is refused with exit 2.
+- Times come from each frame's own timestamp, so a variable-frame-rate file (most screen
+  recordings) reports real times and real frame numbers. A file whose frames cannot be counted
+  one to one is refused with exit 2. `cut_check.py render` needs a constant frame rate and refuses
+  a variable one with exit 2: make it constant first (`ffmpeg -i in.mp4 -fps_mode cfr -r 30 out.mp4`).
 
 ## After a fix (step 11)
 
@@ -76,8 +84,8 @@ $PY <skill>/scripts/cut_check.py render renders/<name>-draft.mp4 --edl <stem>.si
 $PY <skill>/scripts/frame_scan.py same renders/<name>-v2.mp4 renders/<name>-v1.mp4 --touched 12.0-14.5
 ```
 
-`--touched` takes the spans the fix was meant to change (repeatable). Exit 1 means the length
-changed, or something outside those spans changed: a new bug, found before the operator sees it.
+`--touched` takes the spans the fix was meant to change (repeatable). A frame counts as touched only when its time on screen overlaps the span, so end the span where the last changed frame ends: a fix through the frame shown 4.00-4.04 s needs `--touched 2.0-4.04`, not `2.0-4.0`. Exit 1 means the length
+or frame timing changed, or something outside those spans changed: a new bug, found before the operator sees it.
 
 ## Defaults and where they come from
 

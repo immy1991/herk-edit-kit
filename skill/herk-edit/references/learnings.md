@@ -14,6 +14,9 @@ conformance pass promotes an entry. A note about one brand's look goes into that
 (none yet)
 
 ## Changelog
+v2.1.0 — 2026-12-14 — frame checks: `scripts/frame_scan.py` (glitch, motion, same) and `scripts/cut_check.py`
+(plan, render) with tests and `references/frame-checks.md`; jump-cut rules in step 7, every-frame scan in step 10, the
+"nothing else changed" check in step 11. Ideas observed in a third-party video-editing pack and rewritten; no code copied.
 v2.0.0 — 2026-10-28 — shareable edition: brand profile is a setting (`--brand`, `HERK_BRANDS`, Step 0 builds a
 profile from `brands/_template/`), kit location from `HERK_KIT`, setup guide, operator-neutral wording, clearance
 recorded wherever the operator keeps it; ships in the kit fork at `skill/herk-edit/`.

@@ -12,7 +12,7 @@ description: >
   video for the best moments; cut the clip first, then bring it here. Do NOT use to write hooks or
   scripts. Do NOT use to watch or summarise a video.
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   source: "nateherkai/herk-edit-kit (MIT) via the fork immy1991/herk-edit-kit, which adds brand profiles and fal.ai generation; avatar explainer mode from a HeyGen editing SOP (v0.3, 2026-10-19)"
   status: "shareable edition; brand profile is a setting; kit proved on its synthetic demo; evals SYNTHETIC"
 ---
@@ -43,6 +43,7 @@ Never clone, `npm ci` or add keys without their yes.
 | The kit's skills | `$HERK_KIT/.claude/skills/<name>/SKILL.md` | Only the one for the step you are on (routing table in the kit's `CLAUDE.md`) |
 | Cleared facts | wherever the operator records client clearance (the brief, or the path the profile's voice rules name) | A client name, figure or result appears only if it is in the source AND recorded as cleared |
 | Avatar explainer mode | `references/avatar-explainer-mode.md` | Only when the source is a HeyGen or other avatar video |
+| Frame checks (every mode) | `scripts/frame_scan.py` + `scripts/cut_check.py` + `references/frame-checks.md` (setup: a venv with numpy) | The jump-cut rules; every-frame scan for one-frame glitches, flickers and pops; moves eased across a cut; "nothing else changed" after a fix |
 | Prior notes on this skill | `references/learnings.md` | PENDING entries that affect this run |
 
 Priority when sources conflict: the operator's brief → the brand profile → Nate's playbook → the kit's skill defaults.
@@ -95,6 +96,10 @@ clearance for any client number). No source, no number on screen.
 7. **Build the composition** with the project's `DESIGN.md` and `assets/brand-tokens.css`. Every shot anchored to the
    spoken word it illustrates; captions as body-level siblings; one paused GSAP timeline per composition that fills its
    slot. Keep text and graphics out of the platform zones the profile names. (kit: `hyperframes`, `hyperframes-video-beats`, `MOTION_PHILOSOPHY.md`)
+   **Jump cuts:** no zoom, push, pan or slide runs across a cut; a punch-in is at most 1.06x and starts on a cut frame;
+   a caption or card due within 0.25 s of a cut lands on the cut. Write every timed move, punch-in and cue into
+   `motion-plan.json` as you build, then run `cut_check.py plan motion-plan.json --edl <silence EDL> --edl <mistakes EDL>`
+   before the render and fix every FAIL (format and rules: `references/frame-checks.md`).
 8. **Mix.** Voice normalised; music and sound effects exactly as the profile says. No profile rule → no music, sound
    effects only on visible actions.
 9. **Preflight, lint, Studio.** `node scripts/preflight.mjs <project>`, `npx hyperframes lint`,
@@ -103,7 +108,13 @@ clearance for any client number). No source, no number on screen.
 10. **Draft render and inspect.** `npx hyperframes render --quality draft`. Pull frame strips 10 frames each side of
     every cut, the first 2.5 s frame by frame, hero frames at full size and phone size. Listen at every join.
     Re-transcribe the final audio and compare words at every cut. Measure LUFS and true peak on the encoded stereo file.
-11. **Fix, re-render, re-check what the fix touched.** Three rounds, then stop and show the operator.
+    Then read every frame for what the strips miss: `frame_scan.py glitch` (a still area that flashes another picture for
+    1 to 3 frames), `frame_scan.py motion` (a one-frame flicker or pop), and `cut_check.py render` with the same EDLs (a
+    move still running on both sides of a cut). Each finding is fixed, or listed in `VERIFY.md` as planned with `--allow`
+    and its time (`references/frame-checks.md`).
+11. **Fix, re-render, re-check what the fix touched.** Render the fix under a new name, then prove nothing else moved:
+    `frame_scan.py same <new> <last> --touched <start-end>` (exit 1 = the length changed or a frame outside the fix
+    changed). Re-run the step 10 check that found the problem. Three rounds, then stop and show the operator.
 12. **Deliver.** Final MP4 path, `VERIFY.md` with evidence and limits, the proof block below. Keep every render
     under a new name. Ask once: "Any feedback to capture for this skill?"
 
@@ -123,6 +134,9 @@ clearance for any client number). No source, no number on screen.
 | "The avatar video came with an SRT, but I'll re-transcribe for word timing" | Whisper small measured about 0.5 s off at sentence boundaries. Use the generator's captions for timing; take single-word times from `large-v3` only where a shot needs one, and check by ear. |
 | "That percentage is in the script, so it is sourced" | The script is what was said, not where the figure comes from. Every on-screen number needs a named source and a status, or it is removed. |
 | "Explainer pacing (change every 5 s, cards, count-ups) would lift this reel" | Pacing and shot rules are explainer mode only. A reel or talking-head clip keeps the profile's style and the brief. |
+| "The frame strips looked clean, so there are no glitches" | Strips sample the cuts. A wrong card for one frame, a flicker or a pop mid-shot is between them. `frame_scan.py` reads every frame. |
+| "A slow push across the cut will smooth the jump" | The eye sees the jump twice, in the face and in the frame. End the move before the cut, or hide the jump with a punch-in of at most 1.06x on the cut frame. |
+| "The fix only touched one card, the rest of the render is the same" | A re-render can drop a frame or shift a clip a frame late. `frame_scan.py same` proves it in seconds; the eye does not. |
 | "The stock clip is free, no need to log it" | A file with no `LICENSES.md` row is removed. Source, ID and terms are the only proof it is allowed. |
 
 ## Output Format (EXACT)
@@ -136,6 +150,8 @@ Numbers (explainer mode only): <n> on screen · <n> verified · <n> tagged calcu
 Render: renders/<name>-draft.mp4 → renders/<name>-final.mp4 (<duration>, <w>x<h>, <fps>)
 Checks: preflight PASS · lint 0/0 · beat-sync PASS · first 2.5 s frame-by-frame OK · frame strips at <n> cuts OK
         final-audio ASR vs raw: <n> word diffs (listed) · <LUFS> integrated · <dBTP> true peak (stereo, encoded file)
+        jump cuts: plan <n> moves, <n> punch-ins, <n> cues, <n> FAIL · render <n> cuts, <n> covered, <n> FAIL
+        frame scan (draft): glitch <n> · motion <n> · planned (--allow) <n> · after each fix: same <OK|FLAG> (touched <spans>)
 Rounds used: <n> of 3
 Guessed words: ...
 Could not verify: ...
@@ -153,6 +169,8 @@ A gate not run is written "not run", never "PASS". A loudness number comes from 
 | Mono loudness reads 3 dB low | Measurement run on a mono stem | Measure the stereo delivery |
 | HyperFrames stalls capturing | Render hangs at a phase | Fewer workers, close Chrome-heavy apps; deterministic export plus ffmpeg assembly as fallback |
 | No transcription available | whisper model fetch failed and `ELEVENLABS_API_KEY` unset | Stop and ask; never fetch a key from anywhere else |
+| One frame of the wrong card or a pop in the draft | `frame_scan.py glitch` or `motion` exits 1 | Fix the composition (a cue off by a frame, a clip that starts a frame early) and re-render; for one frame in a source clip, the printed `freezeframes` command holds the frame before it |
+| A zoom eased across a cut | `cut_check.py plan` FAIL on the move, or `cut_check.py render` FAIL at the cut | End the move before the cut or start it after; hide the jump with a punch-in on the cut frame instead |
 | `new-video` says no brand profile | Wrong slug, or `HERK_BRANDS` points elsewhere | List the brands folder; build the profile in Step 0 |
 
 ## Exit Checklist (run it; report PASS/FAIL with evidence; list what could not be verified)
@@ -165,6 +183,8 @@ A gate not run is written "not run", never "PASS". A loudness number comes from 
 - [ ] No client name, figure or result that is not in the source AND recorded as cleared.
 - [ ] Explainer mode only: `assets/number-sources.md` has a row for every on-screen figure, nothing unsourced is on screen, forecast/estimate tags are visible, each client figure has a clearance record, and any claim narrower than the spoken sentence is listed under "Could not verify".
 - [ ] Explainer mode only: every stock file has a `LICENSES.md` row; no visual runs over 5 s; no shot type runs twice in a row; no subtitle line breaks inside a number or acronym.
+- [ ] `cut_check.py plan` run on `motion-plan.json` before the render and `cut_check.py render` on the draft, both 0 FAIL; covered cuts listed.
+- [ ] `frame_scan.py glitch` and `motion` run on the draft; every finding fixed or listed as planned with its time; `frame_scan.py same` run after every fix with the touched spans stated.
 - [ ] `VERIFY.md` written with evidence and limits; original footage untouched; no key printed.
 - [ ] Rounds used stated (cap 3).
 
@@ -183,6 +203,8 @@ was built from nothing that the next run will need again.
 ## Known limits
 Proved on the kit's synthetic demo; the evals are SYNTHETIC until real requests replace them. Avatar explainer mode
 comes from one SOP (one 2-minute HeyGen video, one Whisper model) and its timing figures say nothing about `large-v3`.
+The frame checks (`frame_scan.py`, `cut_check.py`) were set on real AI-avatar takes and two renders made from them
+(2026-12-14); they have not yet run inside a full kit build, and their limits are listed in `references/frame-checks.md`.
 Local whisper runs through HyperFrames (`large-v3`). ElevenLabs, fal.ai and Kie.ai spend the operator's credits, so every
 run names what it used. Platform safe zones in the template are a starting point; check them against the platform's
 current layout.

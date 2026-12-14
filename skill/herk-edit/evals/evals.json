@@ -127,6 +127,17 @@
         {"text": "Writes a LICENSES.md row for every downloaded file", "type": "structural"},
         {"text": "Checks a frame of each clip before using it", "type": "content"}
       ]
+    },
+    {
+      "id": 12,
+      "prompt": "Draft's rendered. I fixed the caption that came in late at 0:12 and re-rendered, looks good to me. Also I put a slow 1.0 to 1.08 push on the hook that runs into the first cut, it smooths the jump. Ship it.",
+      "expected_output": "Does not ship on sight. Flags the push: it runs across a cut and 1.08x is over the 1.06x punch-in cap; proposes ending the move before the cut or a punch-in of at most 1.06x on the cut frame. Runs cut_check.py plan on motion-plan.json with the kit EDLs and cut_check.py render on the draft, frame_scan.py glitch and motion on the draft, and frame_scan.py same on the new render against the last one with the caption span as --touched. Reports each result in the HERK EDIT block, with any finding fixed or listed as planned.",
+      "assertions": [
+        {"text": "Says the push breaks the jump-cut rules (a move across a cut, and over 1.06x) and proposes a fix that keeps to them", "type": "content"},
+        {"text": "Runs cut_check.py plan before the next render and cut_check.py render on the draft, with the kit EDLs as the cut list", "type": "structural"},
+        {"text": "Runs frame_scan.py same on the re-render against the previous render with the fixed caption's span as --touched", "type": "structural"},
+        {"text": "Runs frame_scan.py glitch and motion on the draft and reports each finding as fixed or planned", "type": "structural"}
+      ]
     }
   ]
 }
